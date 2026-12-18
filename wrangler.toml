@@ -1,0 +1,25 @@
+name = "yorimichi-casino"
+main = "worker/src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+# Static casino page, served by the same Worker.
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = ["/api/*", "/auth/*", "/ws/*"]
+
+# Relay hub (WebSocket Hibernation). SQLite-backed class so it works
+# on the Workers Free plan.
+[[durable_objects.bindings]]
+name = "CASINO"
+class_name = "CasinoHub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["CasinoHub"]
+
+# Secrets (set with `wrangler secret put <NAME>`, never commit):
+#   BOT_KEY         shared key the resident bot presents; also signs
+#                   the one-time login links the bot issues
+#   SESSION_SECRET  HMAC key for session cookies
