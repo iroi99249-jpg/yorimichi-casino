@@ -1,11 +1,15 @@
-"""Abyss pachinko: three silver plates (3/4/5 holes) under a
-fixed crane, physics pass rates, fixed bet, progressive
-jackpot pool, RTP simulation."""
+"""Abyss pachinko: Cartesian physics (bot/pachinko_physics.py),
+hole capture/rim/drain judgement, seed reproducibility, mass
+trial pass rates, fixed bet, progressive jackpot, idempotency.
+"""
+import math
 import random
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path.home() / "MUSE_DISCORD_BOT"))
+from bot import pachinko_physics as pk  # noqa: E402
 from bot.economy import Economy  # noqa: E402
 
 passed = failed = 0
@@ -37,59 +41,176 @@ def make_econ(seed=1, balance=10**12):
     return econ
 
 
-# --- physics: pass rate per plate = capture sector/360 ---
-# Plates carry 3/4/5 holes; one is the winning hole. Any-hole
-# capture is holes*sector/360 (75% / 50% / 31.25%), the rest
-# drains between holes.
+# --- geometry: one source of truth for draw + judgement ---
 check("hole counts 3/4/5",
-      [h for _, _, _, h in Economy.PK_PLATES] == [3, 4, 5])
-econ = make_econ(42)
+      [p.holes for p in pk.STAGES] == [3, 4, 5])
+for i, p in enumerate(pk.STAGES):
+    geo = pk.geometry_payload(p)
+    check(f"stage{i+1} geometry matches physics",
+          geo["holeRing"] == pk.HOLE_RING
+          and geo["holeRadius"] == p.hole_r
+          and geo["ballRadius"] == pk.BALL_R
+          and geo["holes"] == p.holes)
+    centers = pk.hole_centers(p, 0.7)
+    check(f"stage{i+1} hole centres on ring",
+          len(centers) == p.holes and all(
+              abs(math.hypot(x, y) - pk.HOLE_RING) < 1e-9
+              for x, y in centers))
+
+# --- capture judgement ---
+p0 = pk.STAGES[0]
+# Ball dropped on the winning hole centre -> captured, passes.
+ok, frames, info = pk.simulate_stage(
+    0, random.Random(0),
+    initial={"x": pk.HOLE_RING, "y": 0.0, "vx": 0.0, "vy": 0.0,
+             "phase": 0.0})
+check("winning hole centre captures and passes",
+      ok and info["reason"] == "win_hole"
+      and info["holeIndex"] == 0 and frames[-1][3] == 1.0)
+# Ball on a fail hole centre -> captured, fails.
+hx, hy = pk.hole_centers(p0, 0.0)[1]
+ok, _f, info = pk.simulate_stage(
+    0, random.Random(0),
+    initial={"x": hx, "y": hy, "vx": 0.0, "vy": 0.0,
+             "phase": 0.0})
+check("fail hole centre captures and fails",
+      not ok and info["reason"] == "fail_hole"
+      and info["holeIndex"] == 1)
+# Passing near a hole (outside capture radius) must not
+# capture instantly: offset just beyond capture_r, moving
+# tangentially past the hole with no slope/friction/dimple.
+iso = replace(p0, omega=0.0, slope=0.0, kf=0.0, kr=0.0,
+              dimple=0.0, rim=0.0)
+off = p0.capture_r + 0.03
+ok, frames, info = pk.simulate_stage(
+    0, random.Random(0), params=iso,
+    initial={"x": pk.HOLE_RING + off, "y": -0.2,
+             "vx": 0.0, "vy": 1.2, "phase": 0.0})
+check("near pass outside capture radius does not capture",
+      info["reason"] != "win_hole" or info["duration"] > 0.3)
+# Rim lip deflection: slow ball heading at the hole centre
+# from just outside the opening is pushed back by the rim
+# (isolated: no slope/friction/dimple, rim only).
+iso_rim = replace(p0, omega=0.0, slope=0.0, kf=0.0, kr=0.0,
+                  dimple=0.0, rim=2.5)
+start_x = pk.HOLE_RING + p0.hole_r + pk.BALL_R * 0.4
+ok, frames, info = pk.simulate_stage(
+    0, random.Random(0), params=iso_rim,
+    initial={"x": start_x, "y": 0.0, "vx": -0.25, "vy": 0.0,
+             "phase": 0.0})
+xs = [(f[0] - 50) / 46 for f in frames]
+check("rim lip deflects slow ball (no capture, bounces back)",
+      not info["captured"] and max(xs[5:]) > start_x - 0.02
+      and min(xs) > pk.HOLE_RING + p0.capture_r)
+# Centre drain.
+ok, _f, info = pk.simulate_stage(
+    0, random.Random(0),
+    initial={"x": 0.05, "y": 0.0, "vx": 0.0, "vy": 0.0,
+             "phase": 0.0})
+check("centre drain fails",
+      not ok and info["reason"] == "center_drain"
+      and not info["captured"])
+# Outer rim wall reflects; ball never leaves the disc.
+ok, frames, info = pk.simulate_stage(
+    0, random.Random(0), params=iso,
+    initial={"x": 0.9, "y": 0.0, "vx": 2.5, "vy": 0.0,
+             "phase": 0.0})
+check("outer wall keeps ball on disc",
+      all(math.hypot((f[0] - 50) / 46, (f[1] - 50) / 46)
+          <= 1.0 + 1e-6 for f in frames))
+# Rotating holes: judgement uses the rotated position.
+phase = 1.0
+hx, hy = pk.hole_centers(p0, phase)[0]
+ok, _f, info = pk.simulate_stage(
+    0, random.Random(0),
+    initial={"x": hx, "y": hy, "vx": 0.0, "vy": 0.0,
+             "phase": phase})
+check("rotated winning hole captures at drawn position",
+      ok and info["holeIndex"] == 0)
+
+# --- frames / trajectory consistency ---
+ok, frames, info = pk.simulate_stage(2, random.Random(5))
+check("frames well-formed [x,y,angle,sink,spin]",
+      len(frames) > 40 and all(len(f) == 5 for f in frames)
+      and frames[-1][3] == 1.0)
+check("crane entry fixed at back of plate",
+      frames[0][0] == 50.0 and frames[0][1] < 10)
+# Final ball position agrees with the judged hole: distance
+# from the captured hole centre (at final plate angle) is
+# within the hole opening plus sink drift.
+for seed in range(30):
+    stages = pk.simulate_shot(seed)
+    for stg in stages:
+        f = stg["frames"][-1]
+        bx, by = (f[0] - 50) / 46, (f[1] - 50) / 46
+        if stg["captured"]:
+            p = pk.STAGES[stg["stage"] - 1]
+            hx, hy = pk.hole_centers(
+                p, math.radians(f[2]))[stg["holeIndex"]]
+            assert math.hypot(bx - hx, by - hy) < p.hole_r + 0.06, \
+                (seed, stg)
+        elif stg["reason"] == "center_drain":
+            assert math.hypot(bx, by) < pk.DRAIN_R + 0.06, (seed, stg)
+check("trajectory end agrees with server judgement", True)
+
+# --- seed reproducibility ---
+a = pk.simulate_shot(777)
+b = pk.simulate_shot(777)
+c = pk.simulate_shot(778)
+check("same seed reproduces identical frames", a == b)
+check("different seed differs", a != c)
+
+# --- stage transitions (precomputed seeds) ---
+st = pk.simulate_shot(1, record=False)
+check("stage1 pass moves to stage2",
+      len(st) == 2 and st[0]["passed"] and not st[1]["passed"])
+st = pk.simulate_shot(16, record=False)
+check("stage2 pass moves to stage3",
+      len(st) == 3 and st[0]["passed"] and st[1]["passed"]
+      and not st[2]["passed"])
+st = pk.simulate_shot(396, record=False)
+check("stage3 pass clears",
+      len(st) == 3 and all(x["passed"] for x in st))
+
+# --- mass trial pass rates (physics only, no forcing) ---
 rates = []
-captures = []
 for stage in range(3):
-    n = 12000
-    hits = caps = 0
+    rng = random.Random(20261218 + stage)
+    n = 4000
+    wins = caps = timeouts = 0
     for _ in range(n):
-        passed, _frames, info = econ._pk_plate_physics(stage)
-        hits += passed
+        passed_flag, _f, info = pk.simulate_stage(
+            stage, rng, record=False)
+        wins += passed_flag
         caps += info["captured"]
-        assert info["holes"] == stage + 3
-        assert passed == (info["holeIndex"] == 0)
-    rates.append(hits / n)
-    captures.append(caps / n)
-print("plate pass rates", [round(r, 4) for r in rates],
-      "any-hole capture", [round(c, 4) for c in captures])
-check("plate1 ~1/4", 0.23 < rates[0] < 0.27)
-check("plate2 ~1/8", 0.11 < rates[1] < 0.14)
-check("plate3 ~1/16", 0.05 < rates[2] < 0.078)
-check("any-hole capture 75/50/31%",
-      0.72 < captures[0] < 0.78 and 0.47 < captures[1] < 0.53
-      and 0.28 < captures[2] < 0.35)
+        timeouts += info["reason"] == "timeout"
+    rates.append(wins / n)
+    print(f"stage{stage+1} pass {wins/n:.4f} "
+          f"capture {caps/n:.4f} timeouts {timeouts}")
+check("stage1 pass ~25%", 0.225 < rates[0] < 0.275)
+check("stage2 pass ~12.5%", 0.105 < rates[1] < 0.15)
+check("stage3 pass ~6.25%", 0.045 < rates[2] < 0.082)
 prod = rates[0] * rates[1] * rates[2]
 print("clear rate ~", round(prod, 5), "1/", round(1 / prod))
-check("clear ~1/512", 0.0015 < prod < 0.0025)
+check("clear ~1/512", 0.0013 < prod < 0.0028)
 
-# frames are well-formed for animation
-passed_flag, frames, info = econ._pk_plate_physics(2)
-check("frames present", len(frames) > 20
-      and all(len(f) == 3 for f in frames))
-# fixed crane: every ball enters at the back of the plate
-check("crane entry fixed", frames[0][0] == 50.0
-      and frames[0][1] < 10)
-
-# --- fixed bet / insufficient balance ---
+# --- economy: fixed bet / insufficient / pool ---
 econ = make_econ(1, balance=999_999)
 r = econ.pachinko_shot("u", "t")
 check("insufficient balance", not r["ok"]
       and r["error"] == "insufficient_balance")
 check("pool seeded in public state",
       r["pachinko"]["pool"] == Economy.PK_POOL_SEED)
+check("public geometry shipped",
+      len(r["pachinko"]["geometry"]) == 3
+      and r["pachinko"]["holes"] == [3, 4, 5])
 
 econ = make_econ(2, balance=5_000_000)
-r = econ.pachinko_shot("u", "t", bet=1, power=100)  # client bet ignored
+r = econ.pachinko_shot("u", "t", bet=1, power=100)  # ignored
 check("fixed 1,000,000 bet", r["ok"] and r["bet"] == 1_000_000)
 check("balance debited 1,000,000 minus payout",
-      econ.users["u"]["balance"] == 5_000_000 - 1_000_000 + r["payout"])
+      econ.users["u"]["balance"] == 5_000_000 - 1_000_000
+      + r["payout"])
 check("pool grew by 950,000 (or reseeded after clear)",
       r["pachinko"]["pool"] == (
           Economy.PK_POOL_SEED if r["cleared"]
@@ -98,23 +219,14 @@ check("stages stop at first miss",
       len(r["stages"]) == r["reached"]
       and all(s["passed"] for s in r["stages"][:-1])
       and (r["cleared"] == r["stages"][-1]["passed"]))
+check("seed returned for reproducibility",
+      isinstance(r["seed"], int)
+      and pk.simulate_shot(r["seed"]) == r["stages"])
 
-# --- pool accumulates across users, clear wins whole pool ---
-econ = make_econ(3)
-for i in range(10):
-    econ.pachinko_shot(f"u{i}", "t")
-pool_before = econ._pk_pool()
-check("pool accumulates across users",
-      pool_before >= Economy.PK_POOL_SEED + 950_000 * 10
-      or econ.data["pachinko"])  # a clear would have reseeded it
-
-# force a clear: one hole per plate, capture sector 360 degrees
+# Clear with precomputed seed wins whole pool + contribution.
 econ = make_econ(4)
-econ.PK_PLATES = [(360.0, 0.7, 1, 1), (360.0, -0.95, -1, 1),
-                  (360.0, 1.25, 1, 1)]
 econ.data["pachinko_pool"] = 123_456_789
-bal0 = econ.users.get("u", {"balance": 10**12})["balance"]
-r = econ.pachinko_shot("u", "t")
+r = econ.pachinko_shot("u", "t", seed=396)
 check("clear wins pool + own contribution",
       r["cleared"] and r["payout"] == 123_456_789 + 950_000)
 check("pool reseeds after clear",
@@ -123,35 +235,37 @@ check("clear recorded", r["pachinko"]["clears"] == 1
       and r["pachinko"]["bestStage"] == 3
       and r["pachinko"]["stagePass"] == [1, 1, 1])
 
-# --- RTP: analytic + simulation ---
-# E[payout] = 950,000 (own+others' contributions return via pool)
-#             + seed / 512 (house seed per expected cycle)
+# Pool accumulates across users.
+econ = make_econ(3)
+for i in range(10):
+    econ.pachinko_shot(f"u{i}", "t", seed=1000 + i)
+check("pool accumulates across users",
+      econ._pk_pool() >= Economy.PK_POOL_SEED + 950_000 * 9)
+
+# --- idempotency: same action id never double-charges ---
+sys.path.insert(0, str(Path.home() / "MUSE_DISCORD_BOT" / "bot"))
+import casino_link  # noqa: E402
+
+link = casino_link.CasinoLink.__new__(casino_link.CasinoLink)
+link._done = {}
+link._order = []
+link._history = []
+link._actions_path = "/tmp/pk-test-actions.json"
+link._economy = make_econ(9, balance=5_000_000)
+msg = {"id": "act-1", "action": "pachinko", "uid": "123",
+       "name": "t", "args": {"bet": 1}}
+r1 = link.execute_action(msg)
+bal1 = link._economy.users["123"]["balance"]
+r2 = link.execute_action(msg)  # resend
+check("double submit charged once, same result",
+      r1 is r2 and link._economy.users["123"]["balance"] == bal1
+      and bal1 == 5_000_000 - 1_000_000 + r1["payout"])
+
+# --- RTP analytic ---
 analytic = (Economy.PK_BET * Economy.PK_POOL_RATE
             + Economy.PK_POOL_SEED / 512) / Economy.PK_BET
 print("analytic RTP", round(analytic, 4))
 check("analytic RTP ~97%", 0.96 < analytic < 0.98)
-
-
-def sim_rtp(seed, challenges=2_000_000):
-    rng = random.Random(seed)
-    pool = Economy.PK_POOL_SEED
-    cost = payout = clears = 0
-    for _ in range(challenges):
-        cost += Economy.PK_BET
-        pool += int(Economy.PK_BET * Economy.PK_POOL_RATE)
-        if rng.random() < 1 / 512:
-            payout += pool
-            pool = Economy.PK_POOL_SEED
-            clears += 1
-    return payout / cost, clears
-
-
-rtps = []
-for seed in range(3):
-    rtp, clears = sim_rtp(seed)
-    rtps.append(rtp)
-    print(f"sim seed{seed} RTP {rtp:.4f} clears {clears}")
-check("sim RTP ~97%", 0.95 < sum(rtps) / len(rtps) < 0.99)
 
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

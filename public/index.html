@@ -1407,7 +1407,7 @@
         <div><b>第3段</b><br>穴5つ<br>突破 1/16</div>
         <div><b>全段突破</b><br>約1/512<br>プール全額</div>
       </div>
-      <p class="game-note">掛け金は<b>1発100万コイン固定</b>で、<b>玉は何発でも打てる</b>よ（連射ONで自動で打ち続ける）。クレーンは回らず固定されていて、銀色のプレート3段（穴は3つ→4つ→5つ）が回転する。玉はプレート上を物理で転がって内側へ落ちていき、金色に光る当たり穴に入れば次の段へ、他の穴や穴の間の排水溝に落ちると終了。3段すべて突破（約1/512）でジャックポットの積立全額を獲得、プールは初期額1000万に戻るよ。積立額は全員共通で、誰が打っても1発ごとに95万ずつ増えていく。残高が100万未満だと打てないよ。挑戦記録は自分専用に保存されるよ。</p>
+      <p class="game-note">掛け金は<b>1発100万コイン固定</b>で、<b>玉は何発でも打てる</b>よ（連射ONで自動で打ち続ける）。クレーンは回らず固定されていて、銀色のプレート3段（穴は3つ→4つ→5つ）が回転する。玉はプレート上を物理で転がって内側へ落ちていき、金色に光る当たり穴に入れば次の段へ、他の穴や中央の排水穴に落ちると終了。玉の動きはサーバーの物理演算で決まるよ。3段すべて突破（約1/512）でジャックポットの積立全額を獲得、プールは初期額1000万に戻るよ。積立額は全員共通で、誰が打っても1発ごとに95万ずつ増えていく。残高が100万未満だと打てないよ。挑戦記録は自分専用に保存されるよ。</p>
     </section>
 
     <section class="panel" id="panelOthello" hidden>
@@ -4515,8 +4515,12 @@ scPaintCoat();
 // Fixed 1,000,000-coin shot, as many shots as you like (auto
 // fire included). A fixed crane drops the ball onto three
 // stacked, rotating silver plates carrying 3 / 4 / 5 holes;
-// one gold-rimmed hole per plate leads down. Ball physics is
-// simulated on the bot; the client animates returned frames.
+// one gold hole per plate leads down. Ball physics is
+// simulated on the bot (Cartesian, fixed 1/120s timestep);
+// the client only animates the returned frames and never
+// re-draws or re-judges the result. Hole/ball geometry is
+// shipped by the server and drawn with the same numbers the
+// physics judged with.
 // 95% of every bet feeds the shared progressive jackpot pool.
 const PK_BET = 1000000;
 const PK_HOLES = [3, 4, 5];
@@ -4537,7 +4541,13 @@ let pkStageView = 0; // plate the ball is on (0-2)
 // bottom like the reference image; holes rotate with their
 // plate. The crane at the top never moves.
 const PK_TILT = 0.62;
-const PK_HOLE_R = 0.52; // hole ring radius (bot-side)
+// Server geometry (bot/pachinko_physics.py); replaced by the
+// payload values whenever the server sends them.
+let pkGeometry = [
+  { holes: 3, holeRing: 0.52, holeRadius: 0.165, ballRadius: 0.055, drainRadius: 0.13, omega: 0.70 },
+  { holes: 4, holeRing: 0.52, holeRadius: 0.100, ballRadius: 0.055, drainRadius: 0.13, omega: -0.95 },
+  { holes: 5, holeRing: 0.52, holeRadius: 0.062, ballRadius: 0.055, drainRadius: 0.13, omega: 1.25 },
+];
 let pkTrail = [];
 let pkIdleAngles = [20, 140, 260];
 let pkLastDraw = 0;
@@ -4668,7 +4678,8 @@ function pkDrawPlate(stage, frame, ballAlpha, opts = {}) {
     }
     ctx.save();
     ctx.setLineDash([4, 5]);
-    ellipse(cx, cy, PK_HOLE_R * R, PK_HOLE_R * R * PK_TILT, null,
+    ellipse(cx, cy, pkGeometry[i].holeRing * R,
+      pkGeometry[i].holeRing * R * PK_TILT, null,
       "rgba(90,105,125,.30)", 1.1);
     ctx.restore();
     // rotating rim ticks so the plate's spin is visible
@@ -4686,16 +4697,19 @@ function pkDrawPlate(stage, frame, ballAlpha, opts = {}) {
     }
     // holes: 3 / 4 / 5 black holes, hole 0 is the winner
     const holes = PK_HOLES[i];
-    const holeScale = [0.108, 0.098, 0.088][i];
+    const geo = pkGeometry[i];
     for (let k = 0; k < holes; k++) {
       const a = ang + k * 2 * Math.PI / holes;
-      const depth = Math.sin(a) * 0.5 + 0.5;
-      const hx = cx + Math.cos(a) * PK_HOLE_R * R;
-      const hy = cy + Math.sin(a) * PK_HOLE_R * R * PK_TILT;
-      const hr = R * holeScale * (0.86 + 0.26 * depth);
+      const hx = cx + Math.cos(a) * geo.holeRing * R;
+      const hy = cy + Math.sin(a) * geo.holeRing * R * PK_TILT;
+      // Exact physics hole radius (no cosmetic scaling), so
+      // what you see is what the server judged.
+      const hr = R * geo.holeRadius;
       const win = k === 0;
-      // shallow dimple guiding the ball in
-      ellipse(hx, hy, hr * 1.5, hr * 1.5 * PK_TILT,
+      // shallow depression around the hole (physics dimple
+      // extends one ball radius beyond the opening)
+      ellipse(hx, hy, hr + R * geo.ballRadius,
+        (hr + R * geo.ballRadius) * PK_TILT,
         "rgba(90,105,125,.16)",
         win ? "rgba(255,180,60,.55)" : "rgba(90,105,125,.22)", 1.1);
       if (win) {
@@ -4732,9 +4746,15 @@ function pkDrawPlate(stage, frame, ballAlpha, opts = {}) {
         ? "rgba(255,220,140,.8)" : "rgba(255,255,255,.55)";
       ctx.lineWidth = 1.5; ctx.stroke();
     }
-    // centre hub
-    ellipse(cx, cy, R * 0.055, R * 0.055 * PK_TILT, "#8B97A5",
-      "rgba(255,255,255,.7)", 1);
+    // centre drain (physics: ball reaching this radius falls)
+    const dr = R * geo.drainRadius;
+    const dg = ctx.createRadialGradient(cx, cy - dr * 0.3, dr * 0.1,
+      cx, cy, dr * 1.2);
+    dg.addColorStop(0, "#000000");
+    dg.addColorStop(0.8, "#0A0E14");
+    dg.addColorStop(1, "#46536A");
+    ellipse(cx, cy, dr, dr * PK_TILT, dg,
+      "rgba(255,255,255,.45)", 1.2);
     // stage label on the front of the top surface (the wall
     // label would sit on top of the plate below)
     ctx.font = `900 ${Math.round(R * 0.105)}px sans-serif`;
@@ -4792,25 +4812,18 @@ function pkDrawPlate(stage, frame, ballAlpha, opts = {}) {
   if (frame) {
     const g = geoms[stage];
     const dx = (frame[0] - 50) / 46, dy = (frame[1] - 50) / 46;
-    let ang = Math.atan2(dy, dx);
-    let rr = Math.hypot(dx, dy);
-    const fall = opts.fall || 0;
-    if (fall > 0 && opts.captured) {
-      const target = angles[stage]
-        + (opts.holeIndex || 0) * 2 * Math.PI / PK_HOLES[stage];
-      let d = (target - ang) % (Math.PI * 2);
-      if (d > Math.PI) d -= Math.PI * 2;
-      if (d < -Math.PI) d += Math.PI * 2;
-      ang += d * fall;
-      rr += (PK_HOLE_R - rr) * fall;
-    }
+    const ang = Math.atan2(dy, dx);
+    const rr = Math.hypot(dx, dy);
+    // Sink comes from the server physics frame; the ball is
+    // never pulled sideways toward a hole on the client.
+    const fall = frame[3] || 0;
     const depth = Math.sin(ang) * 0.5 + 0.5;
     const enter = opts.enter == null ? 1 : opts.enter;
     const lift = (1 - enter) * g.R * 0.42;
     const bx = g.cx + Math.cos(ang) * rr * g.R;
     const by = g.cy + Math.sin(ang) * rr * g.R * PK_TILT
       + fall * g.R * 0.05;
-    const br = g.R * 0.062 * (0.88 + 0.22 * depth)
+    const br = g.R * pkGeometry[stage].ballRadius
       * (1 - 0.55 * fall) * (0.8 + 0.2 * enter);
     const alpha = (ballAlpha == null ? 1 : ballAlpha)
       * (1 - 0.55 * fall);
@@ -4847,6 +4860,13 @@ function pkDrawPlate(stage, frame, ballAlpha, opts = {}) {
     ctx.arc(bx - br * 0.40, by - lift - br * 0.44, br * 0.20,
       0, Math.PI * 2);
     ctx.fillStyle = "rgba(255,255,255,.95)"; ctx.fill();
+    // rolling spin mark (server spin phase)
+    const spinA = (frame[4] || 0) * Math.PI / 180;
+    ctx.beginPath();
+    ctx.arc(bx + Math.cos(spinA) * br * 0.55,
+      by - lift + Math.sin(spinA) * br * 0.55,
+      Math.max(1.6, br * 0.16), 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(90,70,40,.75)"; ctx.fill();
     ctx.restore();
   } else {
     pkTrail = [];
@@ -4869,6 +4889,7 @@ function pkStagePips(now, results) {
 }
 function pkRender() {
   const st = pkState || { challenges: 0, clears: 0, bestStage: 0, diff: 0 };
+  if (st.geometry) pkGeometry = st.geometry;
   if (st.pool != null && !pkBusy) pkPool = st.pool;
   $("pkPool").textContent = fmt(pkPool);
   $("pkChallenges").textContent = fmt(st.challenges);
@@ -4906,39 +4927,38 @@ async function pkAnimateStage(stageObj) {
   const idx = stageObj.stage - 1;
   pkStageView = idx;
   pkTrail = [];
+  if (stageObj.geometry) pkGeometry[idx] = stageObj.geometry;
   $("pkBoardWrap").className =
     "pk-board-wrap" + (idx === 2 ? " final" : "");
   const frames = stageObj.frames || [];
   if (!frames.length) return;
-  // Last 6 bot frames are the fall; we render the fall ourselves
-  // (ball sinks into the hole / drain) in 2.5D.
-  const main = frames.slice(0, Math.max(1, frames.length - 6));
-  // Final plate plays in slow motion; auto fire runs faster.
+  // Play the server trajectory as-is (including the physical
+  // sink at the end). Final plate in slow motion; auto fire
+  // faster. Duration scales with the simulated duration.
+  const simMs = (stageObj.duration || frames.length / 30) * 1000;
   const dur = reduced ? 0
-    : (pkAuto ? [1500, 1600, 3000] : [2400, 2600, 4600])[idx];
+    : simMs * (pkAuto ? 0.5 : idx === 2 ? 1.15 : 0.8);
   const start = performance.now();
   await new Promise((resolve) => {
     const step = (t) => {
       const p = dur ? Math.min(1, (t - start) / dur) : 1;
-      const q = idx === 2 ? 1 - Math.pow(1 - p, 1.7) : p;
-      const qMain = Math.min(1, q / 0.93);
-      const fall = Math.max(0, Math.min(1, (q - 0.93) / 0.07));
-      const pos = qMain * (main.length - 1);
-      const i0 = Math.floor(pos), i1 = Math.min(main.length - 1, i0 + 1);
+      const pos = p * (frames.length - 1);
+      const i0 = Math.floor(pos), i1 = Math.min(frames.length - 1, i0 + 1);
       const u = pos - i0;
-      let dAng = main[i1][2] - main[i0][2];
+      let dAng = frames[i1][2] - frames[i0][2];
       if (dAng > 180) dAng -= 360;
       if (dAng < -180) dAng += 360;
       const frame = [
-        main[i0][0] + (main[i1][0] - main[i0][0]) * u,
-        main[i0][1] + (main[i1][1] - main[i0][1]) * u,
-        main[i0][2] + dAng * u,
+        frames[i0][0] + (frames[i1][0] - frames[i0][0]) * u,
+        frames[i0][1] + (frames[i1][1] - frames[i0][1]) * u,
+        frames[i0][2] + dAng * u,
+        (frames[i0][3] || 0)
+          + ((frames[i1][3] || 0) - (frames[i0][3] || 0)) * u,
+        (frames[i0][4] || 0)
+          + ((frames[i1][4] || 0) - (frames[i0][4] || 0)) * u,
       ];
-      const enter = reduced ? 1 : Math.min(1, p / 0.10);
+      const enter = reduced ? 1 : Math.min(1, p / 0.08);
       pkDrawPlate(idx, frame, 1, {
-        fall, passed: stageObj.passed,
-        captured: stageObj.captured,
-        holeIndex: stageObj.holeIndex,
         enter: 1 - Math.pow(1 - enter, 2),
       });
       if (p < 1) requestAnimationFrame(step);
@@ -4983,9 +5003,11 @@ async function pkShoot() {
           : `当たり穴！ 第${idx + 1}段突破！`, "win");
         await pkSleep(pkAuto ? 300 : idx === 2 ? 700 : 650);
       } else {
-        pkMsg(stageObj.captured
-          ? `第${idx + 1}段でハズレ穴に落ちた…`
-          : `第${idx + 1}段で穴の間の排水溝へ…`, "lose");
+        pkMsg(stageObj.reason === "center_drain"
+          ? `第${idx + 1}段で中央の排水穴へ落ちた…`
+          : stageObj.captured
+            ? `第${idx + 1}段でハズレ穴に落ちた…`
+            : `第${idx + 1}段で止まってしまった…`, "lose");
         await pkSleep(pkAuto ? 250 : 500);
       }
     }
