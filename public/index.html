@@ -1122,7 +1122,7 @@
       <button class="spin-btn" id="spinBtn">レバーを叩く</button>
       <div class="bj-controls">
         <div class="bj-bet-row">
-          <input class="bj-bet-input" id="slotBetInput" type="number" inputmode="numeric"
+          <input class="bj-bet-input" id="slotBetInput" type="text" placeholder="例: 500万"
                  min="1" step="1" value="100" aria-label="賭け金">
         </div>
         <div class="bj-quick" id="slotQuick">
@@ -1198,7 +1198,7 @@
       </div>
       <div class="bj-controls" id="bjBetControls">
         <div class="bj-bet-row">
-          <input class="bj-bet-input" id="bjBetInput" type="number" inputmode="numeric"
+          <input class="bj-bet-input" id="bjBetInput" type="text" placeholder="例: 500万"
                  min="1" step="1" value="500" aria-label="賭け金">
           <button class="bj-join" id="bjJoinBtn">参加</button>
         </div>
@@ -1236,7 +1236,7 @@
       <div class="rl-history" id="rlHistory"></div>
       <div class="bj-controls">
         <div class="bj-bet-row">
-          <input class="bj-bet-input" id="rlBetInput" type="number" inputmode="numeric"
+          <input class="bj-bet-input" id="rlBetInput" type="text" placeholder="例: 500万"
                  min="1" step="1" value="500" aria-label="賭け金">
         </div>
         <div class="bj-quick" id="rlQuick">
@@ -1293,7 +1293,7 @@
       <button class="wide-btn hl-cashout" id="hlCashoutBtn" hidden>降りて確定する</button>
       <div class="bj-controls" id="hlStartControls">
         <div class="bj-bet-row">
-          <input class="bj-bet-input" id="hlBetInput" type="number" inputmode="numeric"
+          <input class="bj-bet-input" id="hlBetInput" type="text" placeholder="例: 500万"
                  min="1" step="1" value="500" aria-label="賭け金">
           <button class="bj-join" id="hlStartBtn">開始</button>
         </div>
@@ -1316,7 +1316,7 @@
       <div class="cc-result" id="ccResult"></div>
       <div class="bj-controls">
         <div class="bj-bet-row">
-          <input class="bj-bet-input" id="ccBetInput" type="number" inputmode="numeric"
+          <input class="bj-bet-input" id="ccBetInput" type="text" placeholder="例: 500万"
                  min="1" step="1" value="500" aria-label="賭け金">
           <button class="bj-join" id="ccRollBtn">振る</button>
         </div>
@@ -1352,7 +1352,7 @@
       <div class="cc-result" id="scResult"></div>
       <div class="bj-controls">
         <div class="bj-bet-row">
-          <input class="bj-bet-input" id="scBetInput" type="number" inputmode="numeric"
+          <input class="bj-bet-input" id="scBetInput" type="text" placeholder="例: 500万"
                  min="1" step="1" value="300" aria-label="賭け金">
           <button class="bj-join" id="scBuyBtn">1枚買う</button>
         </div>
@@ -1415,7 +1415,7 @@
       <div id="otLobby">
         <div class="bj-controls">
           <div class="bj-bet-row">
-            <input class="bj-bet-input" id="otBetInput" type="number" inputmode="numeric"
+            <input class="bj-bet-input" id="otBetInput" type="text" placeholder="例: 500万"
                    min="1" step="1" value="1000" aria-label="掛け金">
             <button class="bj-join" id="otCreateBtn">部屋を作る</button>
           </div>
@@ -1457,7 +1457,55 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
-const fmt = (n) => (n == null ? "—" : Number(n).toLocaleString("ja-JP"));
+// Exact kanji-unit form: 123456789 -> 1億2345万6789 (below 1万 plain).
+const fmt = (n) => {
+  if (n == null) return "—";
+  let v = Math.round(Number(n));
+  if (!Number.isFinite(v)) return "—";
+  const sign = v < 0 ? "-" : "";
+  v = Math.abs(v);
+  if (v < 10000) return sign + v.toLocaleString("ja-JP");
+  let out = "";
+  let rest = v;
+  for (const [unit, size] of [["京", 1e16], ["兆", 1e12],
+                              ["億", 1e8], ["万", 1e4]]) {
+    const q = Math.floor(rest / size);
+    rest -= q * size;
+    if (q) out += (q >= 10000 ? q.toLocaleString("ja-JP") : q) + unit;
+  }
+  if (rest) out += rest;
+  return sign + out;
+};
+// Parse a typed amount; kanji units OK: 500万 / 1億2000万 / 2.5兆.
+function parseCoinInput(text) {
+  let s = String(text == null ? "" : text).trim()
+    .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .replace(/[,，\s　]/g, "")
+    .replace(/(コイン|円)$/, "");
+  if (/^\d+$/.test(s)) {
+    const v = Number(s);
+    return v > 0 ? v : null;
+  }
+  const units = { "京": 1e16, "兆": 1e12, "億": 1e8, "万": 1e4 };
+  let total = 0, lastSize = Infinity, pos = 0;
+  while (pos < s.length) {
+    const m = /^(\d+(?:\.\d+)?)([京兆億万])?/.exec(s.slice(pos));
+    if (!m) return null;
+    pos += m[0].length;
+    if (!m[2]) {
+      if (pos !== s.length || m[1].includes(".")) return null;
+      total += Number(m[1]);
+      break;
+    }
+    const size = units[m[2]];
+    if (size >= lastSize) return null;
+    lastSize = size;
+    const value = Number(m[1]) * size;
+    if (!Number.isInteger(value)) return null;
+    total += value;
+  }
+  return total > 0 ? total : null;
+}
 
 let me = null;          // /api/me payload
 let busy = false;       // slot spinning or lottery buying
@@ -3456,7 +3504,7 @@ document.querySelectorAll("#bjQuick button").forEach((b) => {
   });
 });
 $("bjJoinBtn").addEventListener("click", () => {
-  const amount = Math.floor(Number($("bjBetInput").value));
+  const amount = parseCoinInput($("bjBetInput").value);
   if (!Number.isInteger(amount) || amount < 1) {
     toast("賭け金は1コイン以上だよ。");
     return;
@@ -3485,7 +3533,7 @@ function bindQuick(quickId, inputId) {
   });
 }
 function readBet(inputId) {
-  const amount = Math.floor(Number($(inputId).value));
+  const amount = parseCoinInput($(inputId).value);
   if (!Number.isInteger(amount) || amount < 1) {
     toast("賭け金は1コイン以上だよ。");
     return null;
@@ -5134,8 +5182,7 @@ function otMyRoom() {
 }
 
 function otBetValue() {
-  const v = Math.floor(Number($("otBetInput").value));
-  return Number.isInteger(v) && v >= 1 ? v : null;
+  return parseCoinInput($("otBetInput").value);
 }
 
 function otCreate(cpu) {
