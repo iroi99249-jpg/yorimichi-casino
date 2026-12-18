@@ -1395,7 +1395,7 @@
       <div class="pk-board-wrap" id="pkBoardWrap">
         <canvas class="pk-canvas" id="pkCanvas" aria-label="深淵パチンコの3段プレート"></canvas>
       </div>
-      <div class="pk-msg" id="pkMsg">固定クレーンから玉を落として、回転する3段プレートを突破しよう</div>
+      <div class="pk-msg" id="pkMsg">固定クレーンから玉を落として、3段プレートを突破しよう</div>
       <div class="pk-actions">
         <button class="spin-btn pk-shoot" id="pkShootBtn" style="margin:0">100万コインで玉を打つ</button>
         <button class="pk-auto" id="pkAutoBtn">連射ON</button>
@@ -4514,8 +4514,9 @@ scPaintCoat();
 // ---- pachinko: three-plate abyss (深淵パチンコ) ----
 // Fixed 1,000,000-coin shot, as many shots as you like (auto
 // fire included). A fixed crane drops the ball onto three
-// stacked, rotating silver plates carrying 3 / 4 / 5 holes;
-// one gold hole per plate leads down. Ball physics is
+// stacked, fixed silver plates carrying 3 / 4 / 5 holes;
+// one gold hole per plate leads down. The crane and the
+// plates never move; only the ball moves. Ball physics is
 // simulated on the bot (Cartesian, fixed 1/120s timestep);
 // the client only animates the returned frames and never
 // re-draws or re-judges the result. Hole/ball geometry is
@@ -4524,7 +4525,6 @@ scPaintCoat();
 // 95% of every bet feeds the shared progressive jackpot pool.
 const PK_BET = 1000000;
 const PK_HOLES = [3, 4, 5];
-const PK_OMEGA = [0.70, -0.95, 1.25]; // plate rad/s (bot-side)
 let pkState = null;
 let pkPool = 10000000;
 let pkBusy = false;
@@ -4538,19 +4538,17 @@ let pkStageView = 0; // plate the ball is on (0-2)
 // ---- 2.5D stacked silver plates + fixed crane ----
 // Elliptical projection (tilt 0.62, same as the roulette).
 // All three plates are always visible, growing toward the
-// bottom like the reference image; holes rotate with their
-// plate. The crane at the top never moves.
+// bottom like the reference image. The plates, their holes
+// and the crane at the top never move; only the ball moves.
 const PK_TILT = 0.62;
 // Server geometry (bot/pachinko_physics.py); replaced by the
 // payload values whenever the server sends them.
 let pkGeometry = [
-  { holes: 3, holeRing: 0.52, holeRadius: 0.165, ballRadius: 0.055, drainRadius: 0.13, omega: 0.70 },
-  { holes: 4, holeRing: 0.52, holeRadius: 0.100, ballRadius: 0.055, drainRadius: 0.13, omega: -0.95 },
-  { holes: 5, holeRing: 0.52, holeRadius: 0.062, ballRadius: 0.055, drainRadius: 0.13, omega: 1.25 },
+  { holes: 3, holeRing: 0.52, holeRadius: 0.129, ballRadius: 0.055, drainRadius: 0.13, angle: 90 },
+  { holes: 4, holeRing: 0.52, holeRadius: 0.095, ballRadius: 0.055, drainRadius: 0.13, angle: 90 },
+  { holes: 5, holeRing: 0.52, holeRadius: 0.072, ballRadius: 0.055, drainRadius: 0.13, angle: 90 },
 ];
 let pkTrail = [];
-let pkIdleAngles = [20, 140, 260];
-let pkLastDraw = 0;
 function pkPlateGeom(W, H) {
   const R = Math.min(W / 2 - 12, H * 0.24);
   return [0.76, 0.88, 1.0].map((f, i) => ({
@@ -4561,8 +4559,8 @@ function pkPlateGeom(W, H) {
 // Painted last, on top of the plates and the ball, from W/H
 // alone: no plate angle, no frame and no entry-animation
 // state can reach it, so the crane (beam, trolley, cable and
-// claw) is pixel-identical in every frame. Only the plates
-// and the ball rotate.
+// claw) is pixel-identical in every frame. The plates are
+// fixed too; only the ball moves.
 function pkDrawCrane(ctx, W, H) {
   const craneX = W / 2;
   const beamY = 14;
@@ -4626,16 +4624,12 @@ function pkDrawPlate(stage, frame, ballAlpha, opts = {}) {
   const ctx = cv.getContext("2d");
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, W, H);
-  const now = performance.now();
-  const dt = pkLastDraw ? Math.min(0.1, (now - pkLastDraw) / 1000) : 0;
-  pkLastDraw = now;
-  for (let i = 0; i < 3; i++) {
-    pkIdleAngles[i] = (pkIdleAngles[i]
-      + PK_OMEGA[i] * 180 / Math.PI * dt) % 360;
-  }
   const geoms = pkPlateGeom(W, H);
+  // Fixed plates: the angle comes from the server geometry
+  // alone and never changes between frames, idle or playing.
+  // Only the ball position (frame[0]/frame[1]) moves.
   const angles = geoms.map((_, i) =>
-    (frame && i === stage ? frame[2] : pkIdleAngles[i])
+    (pkGeometry[i].angle == null ? 90 : pkGeometry[i].angle)
     * Math.PI / 180);
 
   // backdrop: deep violet abyss glow
@@ -4737,7 +4731,7 @@ function pkDrawPlate(stage, frame, ballAlpha, opts = {}) {
       pkGeometry[i].holeRing * R * PK_TILT, null,
       "rgba(90,105,125,.30)", 1.1);
     ctx.restore();
-    // rotating rim ticks so the plate's spin is visible
+    // machined rim ticks (fixed with the plate)
     for (let k = 0; k < 24; k++) {
       const a = ang + k * Math.PI / 12;
       const depth = Math.sin(a) * 0.5 + 0.5;
@@ -5100,11 +5094,17 @@ $("pkAutoBtn").addEventListener("click", (e) => {
   pkAutoLoop();
 });
 pkRender();
-// Idle: the plates slowly turn under the fixed crane.
+// Idle: crane and plates are fixed, so nothing animates.
+// Only redraw when the board size changes (resize/rotation).
+let pkIdleSize = "";
 setInterval(() => {
   if (pkBusy || $("panelPachinko").hidden) return;
+  const wrap = $("pkBoardWrap");
+  const size = wrap ? `${wrap.clientWidth}x${wrap.clientHeight}` : "";
+  if (size === pkIdleSize) return;
+  pkIdleSize = size;
   pkDrawPlate(pkStageView, null);
-}, 50);
+}, 250);
 
 refresh();
 // Poll even while the slot is busy when the pachinko panel is

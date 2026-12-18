@@ -79,7 +79,7 @@ check("fail hole centre captures and fails",
 # Passing near a hole (outside capture radius) must not
 # capture instantly: offset just beyond capture_r, moving
 # tangentially past the hole with no slope/friction/dimple.
-iso = replace(p0, omega=0.0, slope=0.0, kf=0.0, kr=0.0,
+iso = replace(p0, slope=0.0, kf=0.0, kr=0.0,
               dimple=0.0, rim=0.0)
 off = p0.capture_r + 0.03
 ok, frames, info = pk.simulate_stage(
@@ -91,7 +91,7 @@ check("near pass outside capture radius does not capture",
 # Rim lip deflection: slow ball heading at the hole centre
 # from just outside the opening is pushed back by the rim
 # (isolated: no slope/friction/dimple, rim only).
-iso_rim = replace(p0, omega=0.0, slope=0.0, kf=0.0, kr=0.0,
+iso_rim = replace(p0, slope=0.0, kf=0.0, kr=0.0,
                   dimple=0.0, rim=2.5)
 start_x = pk.HOLE_RING + p0.hole_r + pk.BALL_R * 0.4
 ok, frames, info = pk.simulate_stage(
@@ -118,14 +118,18 @@ ok, frames, info = pk.simulate_stage(
 check("outer wall keeps ball on disc",
       all(math.hypot((f[0] - 50) / 46, (f[1] - 50) / 46)
           <= 1.0 + 1e-6 for f in frames))
-# Rotating holes: judgement uses the rotated position.
-phase = 1.0
-hx, hy = pk.hole_centers(p0, phase)[0]
+# Fixed plates: every stage has one fixed plate angle, the
+# geometry payload ships it, and judgement uses exactly the
+# hole positions drawn at that angle.
+for i, p in enumerate(pk.STAGES):
+    geo = pk.geometry_payload(p)
+    check(f"stage{i+1} plate angle fixed in geometry",
+          geo["angle"] == round(math.degrees(p.phase) % 360, 2))
+hx, hy = pk.hole_centers(p0, p0.phase)[0]
 ok, _f, info = pk.simulate_stage(
     0, random.Random(0),
-    initial={"x": hx, "y": hy, "vx": 0.0, "vy": 0.0,
-             "phase": phase})
-check("rotated winning hole captures at drawn position",
+    initial={"x": hx, "y": hy, "vx": 0.0, "vy": 0.0})
+check("winning hole captures at fixed drawn position",
       ok and info["holeIndex"] == 0)
 
 # --- frames / trajectory consistency ---
@@ -133,8 +137,12 @@ ok, frames, info = pk.simulate_stage(2, random.Random(5))
 check("frames well-formed [x,y,angle,sink,spin]",
       len(frames) > 40 and all(len(f) == 5 for f in frames)
       and frames[-1][3] == 1.0)
-check("crane entry fixed at back of plate",
-      frames[0][0] == 50.0 and frames[0][1] < 10)
+check("crane entry at back of plate (small release jitter)",
+      abs(frames[0][0] - 50.0) < 3.0 and frames[0][1] < 10)
+check("plate angle constant across frames (only ball moves)",
+      len({f[2] for f in frames}) == 1
+      and frames[0][2] == round(
+          math.degrees(pk.STAGES[2].phase) % 360, 2))
 # Final ball position agrees with the judged hole: distance
 # from the captured hole centre (at final plate angle) is
 # within the hole opening plus sink drift.
@@ -161,14 +169,14 @@ check("same seed reproduces identical frames", a == b)
 check("different seed differs", a != c)
 
 # --- stage transitions (precomputed seeds) ---
-st = pk.simulate_shot(1, record=False)
+st = pk.simulate_shot(7, record=False)
 check("stage1 pass moves to stage2",
       len(st) == 2 and st[0]["passed"] and not st[1]["passed"])
-st = pk.simulate_shot(16, record=False)
+st = pk.simulate_shot(44, record=False)
 check("stage2 pass moves to stage3",
       len(st) == 3 and st[0]["passed"] and st[1]["passed"]
       and not st[2]["passed"])
-st = pk.simulate_shot(396, record=False)
+st = pk.simulate_shot(250, record=False)
 check("stage3 pass clears",
       len(st) == 3 and all(x["passed"] for x in st))
 
@@ -226,7 +234,7 @@ check("seed returned for reproducibility",
 # Clear with precomputed seed wins whole pool + contribution.
 econ = make_econ(4)
 econ.data["pachinko_pool"] = 123_456_789
-r = econ.pachinko_shot("u", "t", seed=396)
+r = econ.pachinko_shot("u", "t", seed=250)
 check("clear wins pool + own contribution",
       r["cleared"] and r["payout"] == 123_456_789 + 950_000)
 check("pool reseeds after clear",
@@ -279,8 +287,8 @@ check("crane painter takes only ctx/W/H",
       "function pkDrawCrane(ctx, W, H)" in crane_fn)
 check("crane painter free of rotation/animation state",
       not any(tok in crane_fn for tok in
-              ("angle", "frame", "enter", "opts", "PK_OMEGA",
-               "pkIdleAngles", "rotate", "performance.now")))
+              ("angle", "frame", "enter", "opts",
+               "rotate", "performance.now")))
 check("crane claw shape is a fixed constant",
       "const open = 0.55;" in crane_fn)
 draw_fn = html[html.index("function pkDrawPlate"):
@@ -290,6 +298,18 @@ check("crane painted after ball (always on top, identical)",
       < draw_fn.index("pkDrawCrane(ctx, W, H)"))
 check("only one crane painter call site",
       html.count("pkDrawCrane(ctx, W, H);") == 1)
+
+# --- plates never move either (drawing only) ---
+# No plate angular velocity or idle-angle state may exist,
+# the draw angle comes from server geometry alone (never
+# from a frame), and idle redraws happen only on resize.
+check("no plate rotation state in client",
+      "PK_OMEGA" not in html and "pkIdleAngles" not in html)
+check("plate angle from geometry, not from frame",
+      "pkGeometry[i].angle" in draw_fn
+      and "frame[2]" not in draw_fn)
+check("idle redraw only on board resize",
+      "pkIdleSize" in html)
 
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)
