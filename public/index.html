@@ -4557,6 +4557,61 @@ function pkPlateGeom(W, H) {
     cx: W / 2, cy: H * [0.28, 0.52, 0.76][i], R: R * f,
   }));
 }
+// ---- fixed crane (never rotates, never moves) ----
+// Painted last, on top of the plates and the ball, from W/H
+// alone: no plate angle, no frame and no entry-animation
+// state can reach it, so the crane (beam, trolley, cable and
+// claw) is pixel-identical in every frame. Only the plates
+// and the ball rotate.
+function pkDrawCrane(ctx, W, H) {
+  const craneX = W / 2;
+  const beamY = 14;
+  const clawY = H * 0.155;
+  ctx.save();
+  // fixed support posts anchoring the beam to the cabinet
+  ctx.strokeStyle = "#2A3342";
+  ctx.lineWidth = 8; ctx.lineCap = "round";
+  for (const px of [10, W - 10]) {
+    ctx.beginPath(); ctx.moveTo(px, beamY - 6);
+    ctx.lineTo(px, beamY + 26); ctx.stroke();
+  }
+  ctx.strokeStyle = "#3A4656";
+  ctx.lineWidth = 7;
+  ctx.beginPath(); ctx.moveTo(10, beamY); ctx.lineTo(W - 10, beamY);
+  ctx.stroke();
+  ctx.strokeStyle = "rgba(255,255,255,.35)"; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(10, beamY - 2); ctx.lineTo(W - 10, beamY - 2);
+  ctx.stroke();
+  // trolley (fixed position, bolted to the beam)
+  const trolley = ctx.createLinearGradient(craneX - 20, beamY,
+    craneX + 20, beamY);
+  trolley.addColorStop(0, "#5B6878");
+  trolley.addColorStop(0.5, "#D7DEE7");
+  trolley.addColorStop(1, "#4A5564");
+  ctx.fillStyle = trolley;
+  ctx.beginPath();
+  ctx.roundRect(craneX - 21, beamY - 8, 42, 20, 6); ctx.fill();
+  ctx.fillStyle = "#FFD166";
+  ctx.beginPath(); ctx.arc(craneX, beamY + 2, 3.4, 0, Math.PI * 2);
+  ctx.fill();
+  // cable + claw (fixed shape: the claw never opens, closes
+  // or swings; the ball simply drops past it)
+  ctx.strokeStyle = "#202833"; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(craneX, beamY + 12);
+  ctx.lineTo(craneX, clawY); ctx.stroke();
+  const open = 0.55;
+  ctx.strokeStyle = "#2E3947"; ctx.lineWidth = 4.5;
+  for (const s of [-1, 1]) {
+    ctx.beginPath();
+    ctx.moveTo(craneX, clawY);
+    ctx.quadraticCurveTo(craneX + s * 16 * open, clawY + 8,
+      craneX + s * 11 * open, clawY + 22);
+    ctx.stroke();
+  }
+  ctx.fillStyle = "#46536A";
+  ctx.beginPath(); ctx.arc(craneX, clawY, 5.5, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
 function pkDrawPlate(stage, frame, ballAlpha, opts = {}) {
   const cv = $("pkCanvas");
   const wrap = $("pkBoardWrap");
@@ -4767,47 +4822,6 @@ function pkDrawPlate(stage, frame, ballAlpha, opts = {}) {
   // bottom plate first so upper plates overlap it
   drawPlate(2); drawPlate(1); drawPlate(0);
 
-  // ---- fixed crane (never rotates) ----
-  const craneX = W / 2;
-  const beamY = 14;
-  const clawY = H * 0.155;
-  ctx.save();
-  ctx.strokeStyle = "#3A4656";
-  ctx.lineWidth = 7; ctx.lineCap = "round";
-  ctx.beginPath(); ctx.moveTo(10, beamY); ctx.lineTo(W - 10, beamY);
-  ctx.stroke();
-  ctx.strokeStyle = "rgba(255,255,255,.35)"; ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.moveTo(10, beamY - 2); ctx.lineTo(W - 10, beamY - 2);
-  ctx.stroke();
-  // trolley (fixed position)
-  const trolley = ctx.createLinearGradient(craneX - 20, beamY,
-    craneX + 20, beamY);
-  trolley.addColorStop(0, "#5B6878");
-  trolley.addColorStop(0.5, "#D7DEE7");
-  trolley.addColorStop(1, "#4A5564");
-  ctx.fillStyle = trolley;
-  ctx.beginPath();
-  ctx.roundRect(craneX - 21, beamY - 8, 42, 20, 6); ctx.fill();
-  ctx.fillStyle = "#FFD166";
-  ctx.beginPath(); ctx.arc(craneX, beamY + 2, 3.4, 0, Math.PI * 2);
-  ctx.fill();
-  // cable + claw
-  ctx.strokeStyle = "#202833"; ctx.lineWidth = 3;
-  ctx.beginPath(); ctx.moveTo(craneX, beamY + 12);
-  ctx.lineTo(craneX, clawY); ctx.stroke();
-  const open = opts.enter != null && opts.enter < 1 ? 1 : 0.35;
-  ctx.strokeStyle = "#2E3947"; ctx.lineWidth = 4.5;
-  for (const s of [-1, 1]) {
-    ctx.beginPath();
-    ctx.moveTo(craneX, clawY);
-    ctx.quadraticCurveTo(craneX + s * 16 * open, clawY + 8,
-      craneX + s * 11 * open, clawY + 22);
-    ctx.stroke();
-  }
-  ctx.fillStyle = "#46536A";
-  ctx.beginPath(); ctx.arc(craneX, clawY, 5.5, 0, Math.PI * 2); ctx.fill();
-  ctx.restore();
-
   // ---- ball ----
   if (frame) {
     const g = geoms[stage];
@@ -4871,6 +4885,8 @@ function pkDrawPlate(stage, frame, ballAlpha, opts = {}) {
   } else {
     pkTrail = [];
   }
+  // Crane last: always on top, always identical.
+  pkDrawCrane(ctx, W, H);
 }
 function pkMsg(text, kind) {
   const el = $("pkMsg");

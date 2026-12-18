@@ -267,5 +267,29 @@ analytic = (Economy.PK_BET * Economy.PK_POOL_RATE
 print("analytic RTP", round(analytic, 4))
 check("analytic RTP ~97%", 0.96 < analytic < 0.98)
 
+# --- crane never rotates/moves (drawing only) ---
+# The crane painter must depend on canvas size alone: no plate
+# angle, frame, entry animation or idle-angle state may reach
+# it, and it is painted after the ball so nothing occludes it.
+html = (Path(__file__).resolve().parent.parent
+        / "public" / "index.html").read_text()
+crane_fn = html[html.index("function pkDrawCrane"):
+                html.index("function pkDrawPlate")]
+check("crane painter takes only ctx/W/H",
+      "function pkDrawCrane(ctx, W, H)" in crane_fn)
+check("crane painter free of rotation/animation state",
+      not any(tok in crane_fn for tok in
+              ("angle", "frame", "enter", "opts", "PK_OMEGA",
+               "pkIdleAngles", "rotate", "performance.now")))
+check("crane claw shape is a fixed constant",
+      "const open = 0.55;" in crane_fn)
+draw_fn = html[html.index("function pkDrawPlate"):
+               html.index("function pkMsg")]
+check("crane painted after ball (always on top, identical)",
+      draw_fn.index("// ---- ball ----")
+      < draw_fn.index("pkDrawCrane(ctx, W, H)"))
+check("only one crane painter call site",
+      html.count("pkDrawCrane(ctx, W, H);") == 1)
+
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)
