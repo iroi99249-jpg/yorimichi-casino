@@ -119,6 +119,11 @@ Discordで `/カジノ` と打つか、#株価ボードの「カジノサイト�
 
 ## デプロイ
 
+GitHub（iroi99249-jpg/yorimichi-casino）の `main` へ push すると、
+Cloudflare Workers Builds が自動で本番へデプロイする
+（Build command: 空欄 / Deploy command: `npx wrangler deploy` /
+Root directory: `/`）。手動で出す場合:
+
 ```bash
 npx -y wrangler@4 deploy
 ```
