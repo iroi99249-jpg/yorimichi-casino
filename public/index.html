@@ -1465,6 +1465,12 @@ const fmt = (n) => {
   const sign = v < 0 ? "-" : "";
   v = Math.abs(v);
   if (v < 10000) return sign + v.toLocaleString("ja-JP");
+  if (v >= 1e52) {
+    // Beyond 9999極: E notation, same as the Bot display (7.694E473).
+    const [mant, exp] = v.toExponential(3).split("e");
+    const lead = mant.replace(/0+$/, "").replace(/\.$/, "");
+    return sign + lead + "E" + Number(exp);
+  }
   // 1000兆を超えるとJSの数値が正確でなくなる。有効数字12桁に丸めて
   // BigIntで割り、下位のゴミ桁を表示しない（正確な額はBot側表示）。
   let rest;
@@ -1499,6 +1505,11 @@ function parseCoinInput(text) {
   if (/^\d+$/.test(s)) {
     const v = Number(s);
     return v > 0 ? v : null;
+  }
+  const eMatch = /^(\d+(?:\.\d+)?)[Ee](\d+)$/.exec(s);
+  if (eMatch) {
+    const v = Number(eMatch[1]) * 10 ** Number(eMatch[2]);
+    return Number.isFinite(v) && v > 0 ? Math.round(v) : null;
   }
   const units = { "極": 1e48, "載": 1e44, "正": 1e40, "澗": 1e36,
                   "溝": 1e32, "穣": 1e28, "秭": 1e24, "垓": 1e20,
