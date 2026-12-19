@@ -1555,11 +1555,17 @@ function toast(text) {
   toastTimer = setTimeout(() => el.classList.remove("show"), 3200);
 }
 
-function setBalance(value, animate) {
+function setBalance(value, animate, text) {
   if (value != null && me) me.balance = value;
+  if (me && text !== undefined) me.balanceText = text;
   const el = $("balance");
   const from = Number(el.dataset.value || NaN);
   el.dataset.value = value == null ? "" : value;
+  if (text) {
+    // Balance beyond JS numbers: server sends E-notation text.
+    el.textContent = text.replace(/コイン$/, "");
+    return;
+  }
   if (!animate || reduced || value == null || Number.isNaN(from) || from === value) {
     el.textContent = fmt(value);
     return;
@@ -1601,7 +1607,7 @@ function applyState(data) {
   }
   $("offlineBanner").classList.toggle("show", data.botOnline === false);
   // スクラッチを削り終わるまでは残高表示を止める（結果が先に見えないように）
-  if (!busy && !scBalanceHold()) setBalance(data.balance, false);
+  if (!busy && !scBalanceHold()) setBalance(data.balance, false, data.balanceText);
   $("pool").textContent = fmt(data.pool);
   $("myTickets").textContent = fmt(data.myTickets ?? 0);
   $("totalTickets").textContent = fmt(data.totalTickets ?? 0);
@@ -2951,7 +2957,7 @@ $("spinBtn").addEventListener("click", async (clickEv) => {
     storyStageClass("walking", false);
     $("lcdCaption").textContent = "エラー…もう一度試してね";
     storyBusy = false;
-    if (result && result.balance != null) setBalance(result.balance, false);
+    if (result && result.balance != null) setBalance(result.balance, false, result.balanceText);
     if (result && result.state) renderPachiData(result.state);
     busy = false;
     updateButtons();
@@ -3278,7 +3284,7 @@ $("spinBtn").addEventListener("click", async (clickEv) => {
       `残り${result.state.bonusLeft}G`;
   }
   storyBusy = false;
-  setBalance(result.balance, true);
+  setBalance(result.balance, true, result.balanceText);
   const hist = $("history");
   const line = document.createElement("div");
   line.textContent =
@@ -3341,7 +3347,7 @@ async function buyLottery(count) {
     const result = data.result;
     if (result && result.ok) {
       toast(`🎟️ 宝くじを${result.count}枚買ったよ（あなたの券 ${result.tickets}枚）`);
-      setBalance(result.balance, true);
+      setBalance(result.balance, true, result.balanceText);
       $("pool").textContent = fmt(result.pool);
       $("myTickets").textContent = fmt(result.tickets);
     } else {
@@ -3351,7 +3357,7 @@ async function buyLottery(count) {
          status === 401 ? "ログインが切れているよ。Discordで /カジノ と打ってね。" :
          "通信エラーだよ。もう一度試してね。"),
       );
-      if (result && result.balance != null) setBalance(result.balance, false);
+      if (result && result.balance != null) setBalance(result.balance, false, result.balanceText);
     }
     busy = false;
     updateButtons();
@@ -4255,12 +4261,12 @@ async function hlDo(action, args, onOk) {
   hlBusy = false;
   if (!result || !result.ok) {
     toast(actionErrorText(status, data, result));
-    if (result && result.balance != null) setBalance(result.balance, false);
+    if (result && result.balance != null) setBalance(result.balance, false, result.balanceText);
     hlRender();
     refresh();
     return;
   }
-  if (result.balance != null) setBalance(result.balance, true);
+  if (result.balance != null) setBalance(result.balance, true, result.balanceText);
   onOk(result);
   hlRender();
 }
@@ -4352,12 +4358,12 @@ $("ccRollBtn").addEventListener("click", async () => {
   if (!result || !result.ok) {
     ccSetDice([0, 0, 0]);
     $("ccStatus").textContent = actionErrorText(status, data, result);
-    if (result && result.balance != null) setBalance(result.balance, false);
+    if (result && result.balance != null) setBalance(result.balance, false, result.balanceText);
     refresh();
     return;
   }
   ccSetDice(result.dice);
-  if (result.balance != null) setBalance(result.balance, true);
+  if (result.balance != null) setBalance(result.balance, true, result.balanceText);
   $("ccStatus").textContent = result.message || "結果は…";
   const resEl = $("ccResult");
   if (result.payout > amount) {
@@ -4563,7 +4569,7 @@ function scFinish() {
     resEl.textContent = "はずれ… 次こそ！";
     sfx.miss();
   }
-  if (scCard.balance != null) setBalance(scCard.balance, true);
+  if (scCard.balance != null) setBalance(scCard.balance, true, scCard.balanceText);
   scRenderGrid();
 }
 $("scBuyBtn").addEventListener("click", async () => {
@@ -4578,7 +4584,7 @@ $("scBuyBtn").addEventListener("click", async () => {
   const result = data.result;
   if (!result || !result.ok) {
     $("scStatus").textContent = actionErrorText(status, data, result);
-    if (result && result.balance != null) setBalance(result.balance, false);
+    if (result && result.balance != null) setBalance(result.balance, false, result.balanceText);
     scRenderGrid();
     refresh();
     return;
@@ -5081,7 +5087,7 @@ async function pkShoot() {
     const r = data && data.result;
     if (!r || !r.ok) {
       pkMsg(actionErrorText(status, data, r), "lose");
-      if (r && r.balance != null) setBalance(r.balance, false);
+      if (r && r.balance != null) setBalance(r.balance, false, r.balanceText);
       if (r && r.pachinko) { pkState = r.pachinko; pkPool = r.pachinko.pool; }
       return false;
     }
@@ -5114,7 +5120,7 @@ async function pkShoot() {
     }
     pkState = r.pachinko;
     pkPool = r.pachinko.pool;
-    setBalance(r.balance, true);
+    setBalance(r.balance, true, r.balanceText);
     if (r.cleared) {
       sfx.jackpot();
       burst($("pkBoardWrap"), 90, true);

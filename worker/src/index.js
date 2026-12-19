@@ -371,6 +371,7 @@ export class CasinoHub {
           mode: "lumi",
           currency: "ルミ",
           balance: me ? me.balance : null,
+          balanceText: me ? (me.balanceText ?? null) : null,
           name: me ? me.name : null,
           stateAt: (await this.ctx.storage.get("stateAt")) || null,
         });
@@ -396,6 +397,7 @@ export class CasinoHub {
         pachinkoPool: (state && state.pachinkoPool) ?? null,
         seats: await this.seatsList(uid),
         balance: me ? me.balance : null,
+        balanceText: me ? (me.balanceText ?? null) : null,
         name: me ? me.name : null,
         myTickets: tickets[String(uid)] | 0,
         pool: lot.pool ?? null,
