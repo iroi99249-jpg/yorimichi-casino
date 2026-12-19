@@ -21,7 +21,7 @@ const SESSION_COOKIE = "casino_session";
 const SESSION_TTL_SEC = 30 * 24 * 60 * 60;
 const ACTION_TIMEOUT_MS = 10000;
 const RESULT_CACHE_LIMIT = 500;
-// 賭け金は自由（上限なし）。1e12はJSの整数精度を守るための桁あふれガードで、
+// 賭け金は自由（上限なし）。1e15（1000兆）はJSの整数精度を守るための桁あふれガードで、
 // 実際の上限は残高（Bot側で検証）。
 
 // ---------- small helpers ----------
@@ -1668,7 +1668,7 @@ const BJ_BETTING_MS = 15000;
 const BJ_TURN_MS = 20000;
 const BJ_DEALER_STEP_MS = 800;
 const BJ_SETTLED_MS = 10000;
-const BJ_MAX_BET = 1000000000000;
+const BJ_MAX_BET = 1000000000000000; // 1000兆。全ゲーム共通の桁あふれガード
 
 export function bjHandValue(cards) {
   let total = 0;
@@ -2142,7 +2142,7 @@ async function handleAction(env, request) {
       || body.action === "chinchiro"
       || body.action === "hilo_start" || body.action === "scratch") {
     const bet = body.args && body.args.bet;
-    if (!Number.isInteger(bet) || bet < 1 || bet > 1000000000000) {
+    if (!Number.isInteger(bet) || bet < 1 || bet > BJ_MAX_BET) {
       return json({ error: "bad_bet", message: "賭け金は1コイン以上の整数だよ。" }, 400);
     }
     args = { bet };
@@ -2169,7 +2169,7 @@ async function handleAction(env, request) {
     args = {};
   } else if (body.action === "lottery") {
     const count = body.args && body.args.count;
-    if (!Number.isInteger(count) || count < 1 || count > 100000000) {
+    if (!Number.isInteger(count) || count < 1 || count > 10000000000000) {
       return json({ error: "bad_count", message: "宝くじは1枚以上の整数だよ。" }, 400);
     }
     args = { count };
