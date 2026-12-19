@@ -136,6 +136,31 @@ npx -y wrangler@4 deploy
 Secrets: `BOT_KEY`（Bot configのkeyと共通、ログインリンク署名にも使用）、
 `SESSION_SECRET`。どちらも `wrangler secret put` で登録済み。値は記録しない。
 
+### ルミ限定カジノ（ルーレットのみ）
+
+同じコードを `CASINO_MODE=lumi` で別Worker・別DOとして出す
+（`wrangler.toml` の `[env.lumi]`、Worker名 `yorimichi-casino-lumi`）。
+ルーレットだけ表示・実行でき（他ゲームはサーバー側でも403で拒否）、
+金額表記はすべて「ルミ」、掛け金は1ルミから自由入力（漢字単位OK、
+上限は残高、クイックボタン1/5/10/50/100ルミ）。物理判定・配当・
+還元率はコイン版ルーレットと同一。ログインリンクのペイロードに
+`"w2": true` が必要で、w2なしリンク・セッションは403＋
+「Discordの#新世界のボタンから入ってね」の案内になる。Botとは既存の
+`/ws/bot` 中継（state配信・debit/credit）をそのまま使い、Bot側が
+ルミ残高ベースのstateを配信する。未設定・他値の `CASINO_MODE` は
+従来コイン版と完全同一挙動。
+
+```bash
+npx -y wrangler@4 secret put BOT_KEY --env lumi        # Botのルミ接続keyと一致させる
+npx -y wrangler@4 secret put SESSION_SECRET --env lumi # コイン版とは別値推奨
+npx -y wrangler@4 deploy --env lumi
+```
+
+環境変数キー: `CASINO_MODE=lumi`（vars、設定済み）、secretは
+`BOT_KEY` / `SESSION_SECRET` の2つ。DOバインディング `CASINO`
+（class `CasinoHub`、migration tag `v1`、SQLite）はコイン版と
+分離され、データは自然に分かれる。
+
 ## テスト
 
 ```bash
@@ -154,6 +179,9 @@ node tests/test_othello_lobby.mjs          # オセロ「ロビーに戻る」�
 python3 tests/test_action_whitelist.py                      # クライアント送信actionがWorker許可リスト+Bot処理に揃っているか
 npx -y wrangler@4 dev --local --port 8791                # 別ターミナル
 ~/MUSE_DISCORD_BOT/venv/bin/python tests/test_worker.py  # Worker統合
+node tests/test_lumi.mjs                                 # ルミ版（オフライン）
+npx -y wrangler@4 dev --env lumi --local --port 8792     # 別ターミナル
+~/MUSE_DISCORD_BOT/venv/bin/python tests/test_lumi.py   # ルミ版Worker統合
 ```
 
 ローカルテスト用 `.dev.vars` はテスト用ダミー値のみ（本番秘密ではない）。

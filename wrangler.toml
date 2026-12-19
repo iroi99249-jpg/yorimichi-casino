@@ -1,13 +1,15 @@
 name = "yorimichi-casino"
-main = "worker/src/index.js"
+main = "worker/src/entry.js"
 compatibility_date = "2026-12-01"
 workers_dev = true
 
-# Static casino page, served by the same Worker.
+# Static casino page, served by the same Worker. "/" and
+# "/index.html" run the Worker first so the lumi env can serve the
+# transformed roulette-only page (coin env serves the asset as-is).
 [assets]
 directory = "./public"
 binding = "ASSETS"
-run_worker_first = ["/api/*", "/auth/*", "/ws/*"]
+run_worker_first = ["/", "/index.html", "/api/*", "/auth/*", "/ws/*"]
 
 # Relay hub (WebSocket Hibernation). SQLite-backed class so it works
 # on the Workers Free plan.
@@ -23,3 +25,32 @@ new_sqlite_classes = ["CasinoHub"]
 #   BOT_KEY         shared key the resident bot presents; also signs
 #                   the one-time login links the bot issues
 #   SESSION_SECRET  HMAC key for session cookies
+
+# ルミ限定カジノ (world-2, roulette only): a separate Worker with
+# its own Durable Object namespace, so state / nonces / results are
+# fully separated from the coin casino above.
+#   Deploy:  npx wrangler deploy --env lumi
+#   Secrets: npx wrangler secret put BOT_KEY --env lumi
+#            npx wrangler secret put SESSION_SECRET --env lumi
+#   (BOT_KEY must match the key the bot presents on its lumi
+#    /ws/bot connection and signs w2 login links with;
+#    SESSION_SECRET should be a different value from the coin one.)
+[env.lumi]
+name = "yorimichi-casino-lumi"
+workers_dev = true
+
+[env.lumi.vars]
+CASINO_MODE = "lumi"
+
+[env.lumi.assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = ["/", "/index.html", "/api/*", "/auth/*", "/ws/*"]
+
+[[env.lumi.durable_objects.bindings]]
+name = "CASINO"
+class_name = "CasinoHub"
+
+[[env.lumi.migrations]]
+tag = "v1"
+new_sqlite_classes = ["CasinoHub"]

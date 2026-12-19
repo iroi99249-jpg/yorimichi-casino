@@ -1456,6 +1456,9 @@
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
+// ルミ版Worker (CASINO_MODE=lumi) injects __CASINO_MODE__ into the
+// served page; the coin page has no such marker and is unchanged.
+const LUMI = window.__CASINO_MODE__ === "lumi";
 const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
 // Exact kanji-unit form: 123456789 -> 1億2345万6789 (below 1万 plain).
 const fmt = (n) => {
@@ -1636,7 +1639,7 @@ function updateButtons() {
 async function refresh() {
   try {
     const res = await fetch("/api/me", { cache: "no-store" });
-    if (res.status === 401) return showLogin();
+    if (res.status === 401 || res.status === 403) return showLogin();
     if (!res.ok) return;
     const data = await res.json();
     $("app").hidden = false;
@@ -1682,6 +1685,7 @@ const TABS = {
 };
 const WS_TABS = new Set(["bj", "roulette", "othello"]); // /ws/table を共有
 function selectTab(which) {
+  if (LUMI) which = "roulette"; // ルミ版はルーレットのみ
   for (const [key, [tabId, panelId]] of Object.entries(TABS)) {
     $(tabId).setAttribute("aria-selected", key === which);
     $(panelId).hidden = key !== which;
@@ -4085,6 +4089,18 @@ function rlPlaceBet(kind, value) {
   if (value != null) msg.value = value;
   bjSend(msg);
 }
+if (LUMI) {
+  // ルミ版の掛け金: 最低1ルミ・自由入力（漢字単位OK）・上限は残高。
+  // クイックボタンは 1/5/10/50/100 ルミ。
+  $("rlBetInput").value = "10";
+  $("rlBetInput").placeholder = "例: 10（1万もOK）";
+  $("rlQuick").replaceChildren(...[1, 5, 10, 50, 100].map((amt) => {
+    const b = document.createElement("button");
+    b.dataset.amt = String(amt);
+    b.textContent = `${amt}ルミ`;
+    return b;
+  }));
+}
 bindQuick("rlQuick", "rlBetInput");
 document.querySelectorAll("#rlMainBets .rl-bet-btn, #rlDozenBets .rl-bet-btn, #rlColumnBets .rl-bet-btn")
   .forEach((b) => {
@@ -5181,6 +5197,7 @@ setInterval(() => {
   pkDrawPlate(pkStageView, null);
 }, 250);
 
+if (LUMI) selectTab("roulette"); // 初期表示はルーレット
 refresh();
 // Poll even while the slot is busy when the pachinko panel is
 // open, so its balance-gated button never stays stale.

@@ -24,6 +24,52 @@ const RESULT_CACHE_LIMIT = 500;
 // 賭け金は自由（上限なし）。1e15（1000兆）はJSの整数精度を守るための桁あふれガードで、
 // 実際の上限は残高（Bot側で検証）。
 
+// ---------- casino mode ----------
+// CASINO_MODE=lumi deploys this same code as a separate Worker/DO
+// (wrangler [env.lumi]) serving the ルミ (world-2) roulette-only
+// casino. Unset / anything else is the original coin casino with
+// identical behaviour. In lumi mode the bot pushes ルミ balances in
+// state, login links carry "w2": true, and every game except
+// roulette is refused server-side.
+export function isLumi(env) {
+  return !!env && env.CASINO_MODE === "lumi";
+}
+
+export function currencyUnit(env) {
+  return isLumi(env) ? "ルミ" : "コイン";
+}
+
+const LUMI_GUIDE = "Discordの#新世界のボタンから入ってね。";
+const LUMI_ONLY_ROULETTE = "ルミカジノではルーレットだけ遊べるよ。";
+
+// Transform the shared page into the lumi page: ルミ表記 (no コイン
+// anywhere in the served HTML), roulette-only chrome, #新世界 login
+// guidance. The in-page script reads window.__CASINO_MODE__ to pick
+// the roulette tab first and swap in the lumi quick-bet buttons.
+export function lumiHtml(html) {
+  const inject = `<script>window.__CASINO_MODE__="lumi";</script>
+<style id="lumiStyle">
+.tabs{display:none!important}
+#panelSlot,#panelLottery,#panelBj,#panelHilo,#panelChinchiro,
+#panelScratch,#panelPachinko,#panelOthello{display:none!important}
+</style>
+`;
+  return String(html)
+    .replace(
+      "コインはDiscordの「よりみち」と共通だよ",
+      "ルミはDiscordの「#新世界」と共通だよ")
+    .replace(
+      /Discordで <code>\/カジノ<\/code> と打つか、<br>\s*#株価ボードの「カジノサイト」ボタンから<br>\s*ログインリンクをもらって開いてね。/,
+      "Discordの #新世界 のボタンから<br>ログインリンクをもらって開いてね。")
+    .replaceAll(
+      "ログインが切れているよ。Discordで /カジノ と打ってね。",
+      `ログインが切れているよ。${LUMI_GUIDE}`)
+    .replaceAll("よりみちカジノ", "ルミカジノ")
+    .replaceAll("YORIMICHI CASINO", "LUMI CASINO")
+    .replaceAll("コイン", "ルミ")
+    .replace("</head>", `${inject}</head>`);
+}
+
 // ---------- small helpers ----------
 
 function b64urlEncode(bytes) {
@@ -86,6 +132,10 @@ async function makeSession(env, user) {
         uid: String(user.uid),
         name: String(user.name || "?").slice(0, 64),
         exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SEC,
+        // World-2 (ルミ) logins keep w2 in the session so the lumi
+        // Worker can refuse coin-casino sessions. Coin sessions
+        // issued without w2 keep the exact old payload shape.
+        ...(user.w2 === true ? { w2: true } : {}),
       }),
     ),
   );
@@ -101,7 +151,27 @@ async function readSession(env, request) {
   const data = await verifySigned(env.SESSION_SECRET, match[1]);
   if (!data || !data.uid || !/^\d+$/.test(String(data.uid))) return null;
   if (!data.exp || data.exp < Math.floor(Date.now() / 1000)) return null;
-  return { uid: String(data.uid), name: String(data.name || "?") };
+  return {
+    uid: String(data.uid), name: String(data.name || "?"),
+    w2: data.w2 === true,
+  };
+}
+
+// Session gate shared by the user APIs. In lumi mode a session
+// without w2 (e.g. issued by the coin casino) is refused with 403
+// plus the #新世界 guidance; coin mode is unchanged.
+async function requireSession(env, request) {
+  const session = await readSession(env, request);
+  if (!session) {
+    return { response: json({ error: "unauthorized" }, 401) };
+  }
+  if (isLumi(env) && !session.w2) {
+    return {
+      response: json(
+        { error: "w2_required", message: LUMI_GUIDE }, 403),
+    };
+  }
+  return { session };
 }
 
 function cookieHeader(name, value, maxAge) {
@@ -196,6 +266,8 @@ export class CasinoHub {
   constructor(ctx, env) {
     this.ctx = ctx;
     this.env = env;
+    this.lumi = isLumi(env);
+    this.unit = currencyUnit(env);
     this.pending = new Map(); // action id -> {resolve, timer}
     this.table = null; // blackjack table (lazy-loaded from storage)
     this.rlTable = null; // roulette table (lazy-loaded)
@@ -265,6 +337,15 @@ export class CasinoHub {
     }
 
     if (path === "/internal/public") {
+      if (this.lumi) {
+        // No lottery in the lumi casino: nothing public but liveness.
+        return json({
+          botOnline: this.botOnline(),
+          mode: "lumi",
+          currency: "ルミ",
+          stateAt: (await this.ctx.storage.get("stateAt")) || null,
+        });
+      }
       const state = await this.ctx.storage.get("state");
       const lot = (state && state.lottery) || {};
       const tickets = lot.tickets || {};
@@ -281,6 +362,19 @@ export class CasinoHub {
     if (path === "/internal/me" && request.method === "POST") {
       const { uid } = await request.json().catch(() => ({}));
       const state = await this.ctx.storage.get("state");
+      if (this.lumi) {
+        // Roulette only: own ルミ balance, no lottery / machines /
+        // pachinko / seats / stories leave the DO.
+        const me = state && state.users ? state.users[String(uid)] : null;
+        return json({
+          botOnline: this.botOnline(),
+          mode: "lumi",
+          currency: "ルミ",
+          balance: me ? me.balance : null,
+          name: me ? me.name : null,
+          stateAt: (await this.ctx.storage.get("stateAt")) || null,
+        });
+      }
       const lot = (state && state.lottery) || {};
       const tickets = lot.tickets || {};
       const me = state && state.users ? state.users[String(uid)] : null;
@@ -313,6 +407,10 @@ export class CasinoHub {
     }
 
     if (path === "/internal/seat" && request.method === "POST") {
+      if (this.lumi) {
+        return json({ error: "game_not_available",
+          message: LUMI_ONLY_ROULETTE }, 403);
+      }
       const body = await request.json().catch(() => null);
       if (!body || !/^\d+$/.test(String(body.uid || ""))
           || !Number.isInteger(body.machine)
@@ -362,6 +460,10 @@ export class CasinoHub {
     }
 
     if (path === "/internal/story" && request.method === "POST") {
+      if (this.lumi) {
+        return json({ error: "game_not_available",
+          message: LUMI_ONLY_ROULETTE }, 403);
+      }
       const body = await request.json().catch(() => null);
       if (!body || !/^\d+$/.test(String(body.uid || ""))
           || !Number.isInteger(body.machine)
@@ -398,6 +500,13 @@ export class CasinoHub {
     }
 
     if (path === "/internal/action" && request.method === "POST") {
+      // Roulette bets never come through /internal/action (they are
+      // rl_bet on the table WebSocket, debited via botAction), so in
+      // lumi mode every action here is a non-roulette game: refuse.
+      if (this.lumi) {
+        return json({ error: "game_not_available",
+          message: LUMI_ONLY_ROULETTE }, 403);
+      }
       const body = await request.json().catch(() => null);
       if (!body || !body.id) return json({ error: "bad_request" }, 400);
       // Idempotency: a completed action returns its stored result,
@@ -496,10 +605,14 @@ export class CasinoHub {
       const [client, server] = Object.values(pair);
       this.ctx.acceptWebSocket(server, ["user"]);
       server.serializeAttachment({ uid, name: name.slice(0, 64) });
-      server.send(JSON.stringify(this.bjPublicState()));
-      server.send(JSON.stringify(this.rlPublicState()));
-      server.send(JSON.stringify(this.otPublicState()));
-      this.bjBroadcast();
+      if (this.lumi) {
+        server.send(JSON.stringify(this.rlPublicState()));
+      } else {
+        server.send(JSON.stringify(this.bjPublicState()));
+        server.send(JSON.stringify(this.rlPublicState()));
+        server.send(JSON.stringify(this.otPublicState()));
+        this.bjBroadcast();
+      }
       return new Response(null, { status: 101, webSocket: client });
     }
 
@@ -531,7 +644,15 @@ export class CasinoHub {
     if (!msg || typeof msg !== "object") return;
     const att = ws.deserializeAttachment();
     if (att && att.uid) {
-      if (typeof msg.type === "string" && msg.type.startsWith("bj_")) {
+      if (this.lumi && typeof msg.type === "string"
+          && !msg.type.startsWith("rl_")) {
+        const prefix = msg.type.startsWith("ot_") ? "ot" : "bj";
+        try {
+          ws.send(JSON.stringify({
+            type: `${prefix}_error`, message: LUMI_ONLY_ROULETTE,
+          }));
+        } catch { /* gone */ }
+      } else if (typeof msg.type === "string" && msg.type.startsWith("bj_")) {
         await this.bjUserMessage(ws, att, msg);
       } else if (typeof msg.type === "string" && msg.type.startsWith("rl_")) {
         await this.rlUserMessage(att, msg);
@@ -720,7 +841,10 @@ export class CasinoHub {
   // deadline among blackjack / roulette.
   async scheduleAlarm() {
     await this.loadTables();
-    const deadlines = [this.table, this.rlTable, ...(this.otRooms || [])]
+    const tables = this.lumi
+      ? [this.rlTable]
+      : [this.table, this.rlTable, ...(this.otRooms || [])];
+    const deadlines = tables
       .map((t) => t && t.deadline)
       .filter((d) => typeof d === "number" && d > 0);
     if (deadlines.length) {
@@ -775,6 +899,10 @@ export class CasinoHub {
   }
 
   broadcastAll() {
+    if (this.lumi) {
+      this.rlBroadcast();
+      return;
+    }
     this.bjBroadcast();
     this.rlBroadcast();
     this.otBroadcast();
@@ -819,7 +947,7 @@ export class CasinoHub {
   }
 
   async flushAllPayouts() {
-    await this.bjFlushPayouts();
+    if (!this.lumi) await this.bjFlushPayouts();
     await this.flushPayouts();
   }
 
@@ -858,7 +986,7 @@ export class CasinoHub {
       return this.bjSendTo(uid, { type: "bj_error", message: "今は参加受付中じゃないよ。次のラウンドを待ってね。" });
     }
     if (!Number.isInteger(amount) || amount < 1 || amount > BJ_MAX_BET) {
-      return this.bjSendTo(uid, { type: "bj_error", message: "賭け金は1コイン以上の整数だよ。" });
+      return this.bjSendTo(uid, { type: "bj_error", message: `賭け金は1${this.unit}以上の整数だよ。` });
     }
     let idx = this.bjSeatIndex(uid);
     if (idx >= 0 && t.seats[idx].bet > 0) {
@@ -1224,7 +1352,7 @@ export class CasinoHub {
     const { kind, value, amount } = msg;
     if (!rlValidBet(kind, value)) return err("賭け方が正しくないよ。");
     if (!Number.isInteger(amount) || amount < 1 || amount > BJ_MAX_BET) {
-      return err("賭け金は1コイン以上の整数だよ。");
+      return err(`賭け金は1${this.unit}以上の整数だよ。`);
     }
     if (!this.botOnline()) return err("Botがオフラインのため賭けられないよ。");
     const id = `rl-bet-${t.round + 1}-${uid}-${crypto.randomUUID().slice(0, 8)}`;
@@ -1401,7 +1529,7 @@ export class CasinoHub {
     const bet = msg.bet;
     const cpu = ["weak", "normal", "strong"].includes(msg.cpu) ? msg.cpu : null;
     if (!Number.isInteger(bet) || bet < 1 || bet > BJ_MAX_BET) {
-      return this.otErr(uid, "掛け金は1コイン以上の整数だよ。");
+      return this.otErr(uid, `掛け金は1${this.unit}以上の整数だよ。`);
     }
     if (this.otMyRoom(uid)) {
       return this.otErr(uid, "もう対戦中（または募集中）の部屋があるよ。先にそっちを終わらせてね。");
@@ -1452,7 +1580,7 @@ export class CasinoHub {
     const result = await this.gameDebit(debitId, uid, name, room.bet, "オセロ");
     if (!result) return this.otErr(uid, "Botの応答が遅いよ。参加は確定してないから、少し待ってからもう一度試してね。");
     if (!result.ok) {
-      return this.otErr(uid, `掛け金 ${room.bet.toLocaleString("ja-JP")} コインに足りないので参加できないよ。`);
+      return this.otErr(uid, `掛け金 ${room.bet.toLocaleString("ja-JP")} ${this.unit}に足りないので参加できないよ。`);
     }
     if (room.phase !== "waiting" || room.guest) {
       await this.queuePayout(`ot-refund-${debitId}`, uid, name, room.bet, "オセロ");
@@ -1541,7 +1669,7 @@ export class CasinoHub {
       }
     } else {
       const w = winner === "host" ? room.host : room.guest;
-      room.message = `${w.name} の勝ち（黒${counts.black}・白${counts.white}）！ ${pot.toLocaleString("ja-JP")}コイン獲得`;
+      room.message = `${w.name} の勝ち（黒${counts.black}・白${counts.white}）！ ${pot.toLocaleString("ja-JP")}${this.unit}獲得`;
       if (w.uid !== "cpu") {
         await this.queuePayout(`ot-pay-${room.id}-${w.uid}`,
           w.uid, w.name, pot, "オセロ");
@@ -1606,7 +1734,7 @@ export class CasinoHub {
     const now = Date.now();
     const due = (t) => t.deadline && now >= t.deadline - 50;
     const t = this.table;
-    if (due(t)) {
+    if (!this.lumi && due(t)) {
       if (t.phase === "betting") await this.bjDeal();
       else if (t.phase === "playing") {
         const s = t.turn !== null ? t.seats[t.turn] : null;
@@ -1615,7 +1743,7 @@ export class CasinoHub {
       } else if (t.phase === "dealer") await this.bjDealerStep();
       else if (t.phase === "settled") await this.bjReset();
     }
-    await this.otAlarm(now);
+    if (!this.lumi) await this.otAlarm(now);
     const rl = this.rlTable;
     if (due(rl)) {
       if (rl.phase === "betting") await this.rlSpin();
@@ -1629,7 +1757,10 @@ export class CasinoHub {
   async webSocketClose(ws) {
     /* pending actions time out on their own; retries are idempotent */
     const att = ws.deserializeAttachment();
-    if (att && att.uid) {
+    if (att && att.uid && this.lumi) {
+      // Roulette bets stay on the table until settlement; nothing
+      // to free on disconnect.
+    } else if (att && att.uid) {
       const t = await this.bjLoad();
       const idx = this.bjSeatIndex(att.uid);
       // Free a seat held by someone who left before betting; a seat
@@ -2032,35 +2163,41 @@ function rlEmptyTable() {
 
 // ---------- Worker entry: auth + routing ----------
 
-function loginErrorPage(message) {
+function loginErrorPage(message, env = null, status = 400) {
+  const lumi = isLumi(env);
+  const title = lumi ? "ルミカジノ" : "よりみちカジノ";
+  const guide = lumi
+    ? LUMI_GUIDE
+    : `Discordで <code>/カジノ</code> と打つか、#株価ボードの
+「カジノサイト」ボタンから新しいリンクをもらってね。`;
   const html = `<!doctype html><html lang="ja"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>よりみちカジノ</title>
+<title>${title}</title>
 <style>body{background:#11151C;color:#EAF6F8;font-family:system-ui,sans-serif;
 display:flex;min-height:100dvh;align-items:center;justify-content:center;margin:0;padding:24px;box-sizing:border-box}
 .card{background:#191F29;border:1px solid rgba(85,214,245,.25);border-radius:20px;
 padding:32px 24px;max-width:400px;text-align:center;line-height:1.7}
 h1{font-size:22px;margin:0 0 12px}.muted{color:#9AAAB8}code{background:#11151C;
 padding:2px 8px;border-radius:6px;color:#55D6F5}</style></head>
-<body><div class="card"><h1>🎰 よりみちカジノ</h1>
+<body><div class="card"><h1>🎰 ${title}</h1>
 <p>${message}</p>
-<p class="muted">Discordで <code>/カジノ</code> と打つか、#株価ボードの
-「カジノサイト」ボタンから新しいリンクをもらってね。</p>
+<p class="muted">${guide}</p>
 </div></body></html>`;
   return new Response(html, {
-    status: 400,
+    status,
     headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
   });
 }
 
-function loginConfirmPage(token, name) {
+function loginConfirmPage(token, name, env = null) {
+  const title = isLumi(env) ? "ルミカジノ" : "よりみちカジノ";
   // Two-step login: Discord fetches the link for a preview before the
   // user taps it, which used to burn the one-time nonce. GET only
   // shows this page; the nonce is consumed on POST (button tap).
   const safeName = String(name || "").replace(/[<>&"]/g, "");
   const html = `<!doctype html><html lang="ja"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>よりみちカジノ</title>
+<title>${title}</title>
 <style>body{background:#11151C;color:#EAF6F8;font-family:system-ui,sans-serif;
 display:flex;min-height:100dvh;align-items:center;justify-content:center;margin:0;padding:24px;box-sizing:border-box}
 .card{background:#191F29;border:1px solid rgba(85,214,245,.25);border-radius:20px;
@@ -2069,7 +2206,7 @@ h1{font-size:22px;margin:0 0 12px}.muted{color:#9AAAB8}
 button{background:#55D6F5;color:#0B2A38;border:0;border-radius:14px;
 font-size:17px;font-weight:700;padding:16px 24px;width:100%;cursor:pointer;
 min-height:52px}</style></head>
-<body><div class="card"><h1>🎰 よりみちカジノ</h1>
+<body><div class="card"><h1>🎰 ${title}</h1>
 <p>${safeName} としてログインするよ。</p>
 <form method="POST" action="/auth/login">
 <input type="hidden" name="t" value="${token}">
@@ -2094,13 +2231,21 @@ async function handleLogin(env, request) {
   }
   const data = await verifySigned(env.BOT_KEY, token);
   if (!data || !data.uid || !/^\d+$/.test(String(data.uid)) || !data.nonce) {
-    return loginErrorPage("ログインリンクが正しくないよ。");
+    return loginErrorPage("ログインリンクが正しくないよ。", env);
   }
   if (!data.exp || data.exp < Math.floor(Date.now() / 1000)) {
-    return loginErrorPage("ログインリンクの有効期限（10分）が切れているよ。");
+    return loginErrorPage(
+      `ログインリンクの有効期限（${isLumi(env) ? 5 : 10}分）が切れているよ。`,
+      env);
+  }
+  if (isLumi(env) && data.w2 !== true) {
+    // Coin-casino link (or any non-world-2 link): refuse before the
+    // confirm page and without consuming the nonce.
+    return loginErrorPage(
+      `このリンクはルミカジノ用じゃないよ。${LUMI_GUIDE}`, env, 403);
   }
   if (request.method !== "POST") {
-    return loginConfirmPage(token, data.name);
+    return loginConfirmPage(token, data.name, env);
   }
   const res = await hubFetch(env, "/internal/consume-nonce", {
     method: "POST",
@@ -2109,7 +2254,7 @@ async function handleLogin(env, request) {
   });
   const consumed = await res.json().catch(() => ({}));
   if (!consumed.ok) {
-    return loginErrorPage("このログインリンクはもう使われているよ。");
+    return loginErrorPage("このログインリンクはもう使われているよ。", env);
   }
   const session = await makeSession(env, data);
   return new Response(null, {
@@ -2123,11 +2268,17 @@ async function handleLogin(env, request) {
 }
 
 async function handleAction(env, request) {
-  const session = await readSession(env, request);
-  if (!session) return json({ error: "unauthorized" }, 401);
+  const { session, response } = await requireSession(env, request);
+  if (response) return response;
   const origin = request.headers.get("Origin");
   if (origin && new URL(origin).host !== new URL(request.url).host) {
     return json({ error: "bad_origin" }, 403);
+  }
+  if (isLumi(env)) {
+    // Allowlist: roulette is the only lumi game and it never uses
+    // /api/action (rl_bet on /ws/table), so refuse everything here.
+    return json({ error: "game_not_available",
+      message: LUMI_ONLY_ROULETTE }, 403);
   }
   let body;
   try {
@@ -2143,7 +2294,7 @@ async function handleAction(env, request) {
       || body.action === "hilo_start" || body.action === "scratch") {
     const bet = body.args && body.args.bet;
     if (!Number.isInteger(bet) || bet < 1 || bet > BJ_MAX_BET) {
-      return json({ error: "bad_bet", message: "賭け金は1コイン以上の整数だよ。" }, 400);
+      return json({ error: "bad_bet", message: `賭け金は1${currencyUnit(env)}以上の整数だよ。` }, 400);
     }
     args = { bet };
     if (body.action === "pachislot") {
@@ -2190,6 +2341,29 @@ async function handleAction(env, request) {
   });
 }
 
+// The casino page. Coin mode serves the asset untouched; lumi mode
+// serves the transformed roulette-only page, and a session without
+// w2 gets 403 + guidance instead of the page. No session at all
+// still gets the page (it shows the login guidance card).
+async function handlePage(env, request) {
+  if (!isLumi(env)) return env.ASSETS.fetch(request);
+  const session = await readSession(env, request);
+  if (session && !session.w2) {
+    return loginErrorPage(
+      `このセッションではルミカジノに入れないよ。${LUMI_GUIDE}`,
+      env, 403);
+  }
+  const res = await env.ASSETS.fetch(request);
+  if (!res.ok) return res;
+  const html = lumiHtml(await res.text());
+  const headers = new Headers(res.headers);
+  headers.set("Content-Type", "text/html; charset=utf-8");
+  headers.set("Cache-Control", "no-store");
+  headers.delete("Content-Length");
+  headers.delete("ETag");
+  return new Response(html, { status: res.status, headers });
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -2198,7 +2372,9 @@ export default {
     if (path === "/api/health") {
       const res = await hubFetch(env, "/internal/health");
       const data = await res.json().catch(() => ({}));
-      return json({ ok: true, service: "yorimichi-casino", ...data });
+      return json({ ok: true, service: "yorimichi-casino",
+        ...(isLumi(env) ? { mode: "lumi", currency: "ルミ" } : {}),
+        ...data });
     }
     if (path === "/auth/login") return handleLogin(env, request);
     if (path === "/auth/logout") {
@@ -2211,25 +2387,33 @@ export default {
       return hubFetch(env, "/internal/public");
     }
     if (path === "/api/me") {
-      const session = await readSession(env, request);
-      if (!session) return json({ error: "unauthorized" }, 401);
+      const { session, response } = await requireSession(env, request);
+      if (response) return response;
       const res = await hubFetch(env, "/internal/me", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ uid: session.uid }),
       });
       const data = await res.json().catch(() => ({}));
+      if (isLumi(env)) {
+        return json({ uid: session.uid, ...data,
+          name: data.name || session.name });
+      }
       return json({ uid: session.uid, name: data.name || session.name, ...data });
     }
     if (path === "/api/action" && request.method === "POST") {
       return handleAction(env, request);
     }
     if (path === "/api/seat" && request.method === "POST") {
-      const session = await readSession(env, request);
-      if (!session) return json({ error: "unauthorized" }, 401);
+      const { session, response } = await requireSession(env, request);
+      if (response) return response;
       const origin = request.headers.get("Origin");
       if (origin && new URL(origin).host !== new URL(request.url).host) {
         return json({ error: "bad_origin" }, 403);
+      }
+      if (isLumi(env)) {
+        return json({ error: "game_not_available",
+          message: LUMI_ONLY_ROULETTE }, 403);
       }
       const body = await request.json().catch(() => null);
       if (!body || !["sit", "leave", "heartbeat"].includes(body.op)
@@ -2247,11 +2431,15 @@ export default {
       });
     }
     if (path === "/api/story" && request.method === "POST") {
-      const session = await readSession(env, request);
-      if (!session) return json({ error: "unauthorized" }, 401);
+      const { session, response } = await requireSession(env, request);
+      if (response) return response;
       const origin = request.headers.get("Origin");
       if (origin && new URL(origin).host !== new URL(request.url).host) {
         return json({ error: "bad_origin" }, 403);
+      }
+      if (isLumi(env)) {
+        return json({ error: "game_not_available",
+          message: LUMI_ONLY_ROULETTE }, 403);
       }
       const body = await request.json().catch(() => null);
       if (!body || (body.op !== "advance" && body.op !== "reset")) {
@@ -2278,6 +2466,9 @@ export default {
       }
       const session = await readSession(env, request);
       if (!session) return new Response("unauthorized", { status: 401 });
+      if (isLumi(env) && !session.w2) {
+        return new Response(LUMI_GUIDE, { status: 403 });
+      }
       const headers = new Headers(request.headers);
       headers.set("x-casino-uid", session.uid);
       headers.set("x-casino-name", encodeURIComponent(session.name));
@@ -2296,6 +2487,10 @@ export default {
         return new Response("unauthorized", { status: 401 });
       }
       return hub(env).fetch(request);
+    }
+
+    if (path === "/" || path === "/index.html") {
+      return handlePage(env, request);
     }
 
     return env.ASSETS.fetch(request);
